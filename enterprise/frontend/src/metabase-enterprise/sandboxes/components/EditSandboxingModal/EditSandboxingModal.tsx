@@ -4,8 +4,10 @@ import { c, jt, t } from "ttag";
 import _ from "underscore";
 
 import {
+  skipToken,
   useCopySandboxQuestionsMutation,
   useGetPermissionsGroupQuery,
+  useGetSandboxUpgradeFailureQuery,
   useGetTableQuery,
   useValidateGroupTableAccessPolicyMutation,
 } from "metabase/api";
@@ -47,6 +49,7 @@ import {
   getNewNativeSandboxQuery,
   getReachedQuestions,
   getSandboxQueryCard,
+  hasAnyRemapping,
   setsSandboxQuery,
 } from "metabase-enterprise/sandboxes/utils";
 import * as Lib from "metabase-lib";
@@ -76,6 +79,8 @@ import {
 } from "../SandboxQueryEditor";
 import { SandboxQueryPreview } from "../SandboxQueryPreview";
 
+import { SandboxUpgradeFailureAlert } from "./SandboxUpgradeFailureAlert";
+
 type PolicyMode = "column" | "query";
 
 const EMPTY_REMAPPINGS: AttributeRemappingsDraft = { "": null };
@@ -87,6 +92,9 @@ type StagedQuery = SandboxQueryDraft & {
 
 const getStoredQuery = (policy: GroupTableAccessPolicy | undefined) =>
   policy?.questions[0]?.query ?? null;
+
+const isFailedUpgrade = (policy: GroupTableAccessPolicy | undefined) =>
+  policy?.upgrade_failure != null;
 
 const getDraftQuery = (draft: SandboxDraft | undefined): StagedQuery | null =>
   draft?.write.query != null
@@ -107,7 +115,9 @@ const getInitialMode = (
   if (draft?.write.query === null) {
     return "column";
   }
-  return getStoredQuery(policy) != null ? "query" : "column";
+  return getStoredQuery(policy) != null || isFailedUpgrade(policy)
+    ? "query"
+    : "column";
 };
 
 type PolicyForm = Pick<
@@ -132,7 +142,9 @@ const getPolicyForm = (
       }),
     };
   }
-  return getStoredQuery(policy) != null ? { query: null } : {};
+  return getStoredQuery(policy) != null || isFailedUpgrade(policy)
+    ? { query: null }
+    : {};
 };
 
 const getCompleteRemappings = (
@@ -215,7 +227,22 @@ const EditSandboxingModal = ({
     useValidateGroupTableAccessPolicyMutation();
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const copyQuestion = async (questionId: CardId) => {
+  const isUnrepaired =
+    isFailedUpgrade(policy) &&
+    staged == null &&
+    draft?.write.query === undefined;
+  const {
+    data: upgradeFailure,
+    error: upgradeFailureError,
+    isLoading: isLoadingUpgradeFailure,
+  } = useGetSandboxUpgradeFailureQuery(
+    policy != null && isUnrepaired ? policy.id : skipToken,
+  );
+
+  const copyQuestion = async (
+    questionId: CardId,
+    { keepsRemappings = false }: { keepsRemappings?: boolean } = {},
+  ) => {
     closePicker();
     setCopyError(null);
     try {
@@ -232,7 +259,10 @@ const EditSandboxingModal = ({
         questions: getReachedQuestions(copy.question_ids, questions),
         sourceQuestionId: questionId,
       });
-      setAttributeRemappings(EMPTY_REMAPPINGS);
+      setMode("query");
+      if (!keepsRemappings) {
+        setAttributeRemappings(EMPTY_REMAPPINGS);
+      }
     } catch (error) {
       setCopyError(getErrorMessage(error, t`An error occurred.`));
     }
@@ -335,6 +365,22 @@ const EditSandboxingModal = ({
   return (
     <>
       <Stack gap="xl">
+        {isUnrepaired && (
+          <SandboxUpgradeFailureAlert
+            failure={upgradeFailure}
+            failureError={
+              upgradeFailureError != null
+                ? getErrorMessage(upgradeFailureError, t`An error occurred.`)
+                : undefined
+            }
+            isLoadingFailure={isLoadingUpgradeFailure}
+            hasRemappings={hasAnyRemapping(attributeRemappings)}
+            isCopying={isCopying}
+            onCopyAgain={(question) =>
+              copyQuestion(question.id, { keepsRemappings: true })
+            }
+          />
+        )}
         <div>
           {hasSavedQuestionSandboxingFeature ? (
             <div>
@@ -374,6 +420,11 @@ const EditSandboxingModal = ({
             </div>
           )}
         </div>
+        {copyError != null && (
+          <Alert color="error" icon={<Icon name="warning" />}>
+            {copyError}
+          </Alert>
+        )}
         {usesQuery && policyTable != null && (
           <>
             <SandboxQuerySection
@@ -382,7 +433,6 @@ const EditSandboxingModal = ({
               snapshotIds={snapshotIds}
               canStartNotebookQuery={tableCard != null}
               isCopying={isCopying}
-              copyError={copyError}
               onEditQuery={() =>
                 sandboxQuery != null &&
                 openEditor({
@@ -402,11 +452,11 @@ const EditSandboxingModal = ({
               }
               onOpenQuestionPicker={openPicker}
             />
-            {sandboxQuery != null && (
+            {(sandboxQuery != null || (isUnrepaired && hasValidMappings)) && (
               <CardMetadataOverridesContext.Provider value={shown.cards}>
                 <SandboxAttributeRemappings
                   remappings={write.attribute_remappings ?? {}}
-                  card={shownQueryCard}
+                  card={sandboxQuery != null ? shownQueryCard : tableCard}
                   isLoading={isShownQueryLoading}
                 />
               </CardMetadataOverridesContext.Provider>
@@ -512,7 +562,6 @@ interface SandboxQuerySectionProps {
   snapshotIds: CardId[];
   canStartNotebookQuery: boolean;
   isCopying: boolean;
-  copyError: string | null;
   onEditQuery: () => void;
   onStartNotebookQuery: () => void;
   onStartNativeQuery: () => void;
@@ -525,7 +574,6 @@ const SandboxQuerySection = ({
   snapshotIds,
   canStartNotebookQuery,
   isCopying,
-  copyError,
   onEditQuery,
   onStartNotebookQuery,
   onStartNativeQuery,
@@ -580,11 +628,6 @@ const SandboxQuerySection = ({
         </Group>
       </Group>
       {isCopying && <Loader size="sm" />}
-      {copyError != null && (
-        <Alert color="error" icon={<Icon name="warning" />}>
-          {copyError}
-        </Alert>
-      )}
       {sandboxQuery != null && (
         <SandboxQueryPreview
           databaseId={databaseId}
