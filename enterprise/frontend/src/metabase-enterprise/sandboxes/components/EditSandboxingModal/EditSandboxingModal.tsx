@@ -78,6 +78,7 @@ import {
   type SandboxQueryEditorResult,
 } from "../SandboxQueryEditor";
 import { SandboxQueryPreview } from "../SandboxQueryPreview";
+import { SandboxSnapshots } from "../SandboxSnapshots";
 
 import { SandboxUpgradeFailureAlert } from "./SandboxUpgradeFailureAlert";
 
@@ -460,6 +461,19 @@ const EditSandboxingModal = ({
                   isLoading={isShownQueryLoading}
                 />
               </CardMetadataOverridesContext.Provider>
+            )}
+            {sandboxQuery != null && (
+              <SandboxSnapshots
+                databaseId={policyTable.db_id}
+                query={sandboxQuery}
+                snapshots={sandboxQuestions}
+                onReread={(reread) =>
+                  setStaged({
+                    ...reread,
+                    sourceQuestionId: staged?.sourceQuestionId,
+                  })
+                }
+              />
             )}
           </>
         )}
